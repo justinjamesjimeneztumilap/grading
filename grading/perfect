@@ -1,0 +1,265 @@
+<?php
+session_start();
+require 'db.php';
+
+// Protect page
+if(!isset($_SESSION['user_id']) || $_SESSION['role'] !== 'teacher'){
+    header("Location: login.php");
+    exit();
+}
+
+$teacher_id = (int)$_SESSION['user_id'];
+$teacher_name = $_SESSION['name'];
+
+// ---------- Grade Functions ----------
+function percent($score,$total){
+    return $total ? ($score/$total)*100 : 0;
+}
+
+function finalGrade($quiz,$assign,$exam,$att){
+    return ($quiz*0.3)+($assign*0.2)+($exam*0.4)+($att*0.1);
+}
+
+function letterGrade($g){
+    if($g>=90) return "A";
+    if($g>=80) return "B";
+    if($g>=70) return "C";
+    if($g>=60) return "D";
+    return "F";
+}
+
+function remark($g){
+    if($g>=90) return "Excellent";
+    if($g>=80) return "Very Good";
+    if($g>=70) return "Good";
+    if($g>=60) return "Needs Work";
+    return "Fail";
+}
+
+// ---------- Fetch Subjects ----------
+$subjects = $conn->query("SELECT * FROM subjects WHERE teacher_id=$teacher_id");
+
+$selected_subject=null;
+$students=[];
+$activities=[];
+$scores=[];
+$attendance=[];
+
+if(isset($_GET['subject_id'])){
+
+    $subject_id=(int)$_GET['subject_id'];
+
+    $selected_subject=$conn->query("
+        SELECT * FROM subjects
+        WHERE id=$subject_id AND teacher_id=$teacher_id
+    ")->fetch_assoc();
+
+    if($selected_subject){
+
+        $students=$conn->query("SELECT * FROM students ORDER BY name ASC");
+
+        $res=$conn->query("SELECT * FROM activities WHERE subject_id=$subject_id");
+        while($a=$res->fetch_assoc()) $activities[]=$a;
+
+        $res=$conn->query("
+            SELECT s.student_id,s.activity_id,s.score
+            FROM scores s
+            JOIN activities a ON s.activity_id=a.id
+            WHERE a.subject_id=$subject_id
+        ");
+        while($r=$res->fetch_assoc())
+            $scores[$r['student_id']][$r['activity_id']]=$r['score'];
+
+        $res=$conn->query("SELECT * FROM attendance WHERE subject_id=$subject_id");
+        while($a=$res->fetch_assoc())
+            $attendance[$a['student_id']]=$a;
+    }
+}
+?>
+
+<!DOCTYPE html>
+<html>
+<head>
+<title>Teacher Overview</title>
+<style>
+body{
+font-family:Arial;
+background:#f4f6f9;
+margin:0;
+}
+
+.navbar{
+background:#007bff;
+color:white;
+padding:15px;
+display:flex;
+justify-content:space-between;
+flex-wrap:wrap;
+}
+
+.navbar a{
+color:white;
+margin-left:10px;
+text-decoration:none;
+font-weight:bold;
+}
+
+.container{
+width:95%;
+margin:auto;
+padding:20px;
+}
+
+.subject-btn{
+background:#00bfff;
+color:white;
+padding:6px 12px;
+border-radius:4px;
+text-decoration:none;
+margin-right:5px;
+}
+
+.subject-btn:hover{
+background:#009fd4;
+}
+
+table{
+width:100%;
+border-collapse:collapse;
+background:white;
+margin-top:15px;
+}
+
+th,td{
+border:1px solid #ddd;
+padding:8px;
+text-align:center;
+}
+
+th{
+background:#007bff;
+color:white;
+}
+
+input{
+width:60px;
+padding:5px;
+}
+
+.grade{
+font-weight:bold;
+color:green;
+}
+
+button{
+background:#007bff;
+color:white;
+border:none;
+padding:10px;
+border-radius:5px;
+cursor:pointer;
+margin-top:10px;
+}
+
+button:hover{
+background:#0056b3;
+}
+</style>
+</head>
+
+<body>
+
+<div class="navbar">
+<div>Welcome, <?= htmlspecialchars($teacher_name) ?></div>
+<div>
+<?php foreach($subjects as $sub): ?>
+<a class="subject-btn" href="?subject_id=<?= $sub['id'] ?>">
+<?= htmlspecialchars($sub['name']) ?>
+</a>
+<?php endforeach; ?>
+<a href="logout.php">Logout</a>
+</div>
+</div>
+
+<div class="container">
+
+<?php if($selected_subject): ?>
+
+<h2><?= htmlspecialchars($selected_subject['name']) ?> — Student Grades</h2>
+
+<form method="POST" action="save_scores.php?subject_id=<?= $subject_id ?>">
+
+<table>
+<tr>
+<th>Student</th>
+
+<?php foreach($activities as $act): ?>
+<th><?= htmlspecialchars($act['name']) ?><br>(<?= $act['type'] ?>)</th>
+<?php endforeach; ?>
+
+<th>Attendance</th>
+<th>Final Grade</th>
+</tr>
+
+<?php while($stu=$students->fetch_assoc()): ?>
+
+<tr>
+<td><?= htmlspecialchars($stu['name']) ?></td>
+
+<?php
+$qTot=$qScore=$aTot=$aScore=$eTot=$eScore=0;
+
+foreach($activities as $act){
+
+$val=$scores[$stu['id']][$act['id']] ?? 0;
+
+echo "<td>
+<input type='number'
+min='0'
+max='{$act['total']}'
+name='score[{$stu['id']}][{$act['id']}]'
+value='$val'>
+</td>";
+
+switch($act['type']){
+case "quiz": $qScore+=$val; $qTot+=$act['total']; break;
+case "assign": $aScore+=$val; $aTot+=$act['total']; break;
+case "exam": $eScore+=$val; $eTot+=$act['total']; break;
+}
+}
+
+$att=$attendance[$stu['id']] ?? ['present'=>0,'total_days'=>0];
+
+$attP=percent($att['present'],$att['total_days']);
+$qP=percent($qScore,$qTot);
+$aP=percent($aScore,$aTot);
+$eP=percent($eScore,$eTot);
+
+$final=finalGrade($qP,$aP,$eP,$attP);
+
+echo "<td>{$att['present']}/{$att['total_days']}</td>";
+
+echo "<td class='grade'>".
+number_format($final,2)." ".
+letterGrade($final)."<br><small>".
+remark($final).
+"</small></td>";
+?>
+
+</tr>
+
+<?php endwhile; ?>
+
+</table>
+
+<button type="submit">Save Grades</button>
+
+</form>
+
+<?php else: ?>
+<h3>Please select a subject above to view grades.</h3>
+<?php endif; ?>
+
+</div>
+</body>
+</html>
